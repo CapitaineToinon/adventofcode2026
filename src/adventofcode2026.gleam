@@ -7,6 +7,7 @@ import day05
 import day06
 import day09
 import day10
+import day11
 
 // import day07
 import day08
@@ -80,8 +81,8 @@ fn execute_day() -> Result(Nil, String) {
       #(8, day08.main),
       #(9, day09.main),
       #(10, day10.main),
-      // #(11, day11.main),
-    // #(12, day12.main),
+      #(11, day11.main),
+      // #(12, day12.main),
     ])
 
   use arg <- result.try(get_argument())
