@@ -1,7 +1,8 @@
+import gleam/bool
 import gleam/int
-import gleam/io
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/order
 import gleam/result.{try}
 import gleam/string
 
@@ -25,7 +26,7 @@ type Operation {
 }
 
 type Range {
-  Range(start: Int, end: Int)
+  Range(from: Int, to: Int)
 }
 
 type Instruction {
@@ -115,6 +116,15 @@ fn parse_instructions(input: String) {
   |> result.all
 }
 
+fn execute_ranges(instructions: List(Instruction), ranges: List(Range)) {
+  ranges
+  |> list.map(fn(range) {
+    int.range(range.from, range.to + 1, [], list.prepend)
+    |> list.map(execute(instructions, _))
+    |> list.sort(int.compare)
+  })
+}
+
 fn execute(instructions: List(Instruction), acc: Int) {
   case instructions {
     [] -> acc
@@ -153,48 +163,140 @@ fn execute(instructions: List(Instruction), acc: Int) {
   }
 }
 
-fn reverse(instructions: List(Instruction), accs: List(Int)) -> List(Int) {
-  case instructions {
-    [] -> accs
-    [ins, ..rest] -> {
-      accs
-      |> list.flat_map(fn(acc) {
-        let previous = case ins.operation, ins.left, ins.right {
-          Add, Acc, Raw(value) -> acc - value
-          Add, Raw(value), Acc -> value + acc
-          Sub, Acc, Raw(value) -> acc + value
-          Sub, Raw(value), Acc -> value - acc
-          _, _, _ -> panic as "this should not be possible"
-        }
+fn apply_instruction(ins: Instruction, acc: Int) {
+  case ins.operation, ins.left, ins.right {
+    Add, Acc, Raw(value) -> acc - value
+    Add, Raw(value), Acc -> value + acc
+    Sub, Acc, Raw(value) -> acc + value
+    Sub, Raw(value), Acc -> value - acc
+    _, _, _ -> panic as "this should not be possible"
+  }
+}
 
-        case ins.condition {
-          None -> [previous]
-          Some(c) -> {
-            let previous_can = case c.cmp {
-              Gt -> previous > c.than
-              Lt -> previous < c.than
-            }
+fn unapply_range(ins: Instruction, range: Range) {
+  let start = apply_instruction(ins, range.from)
 
-            let current_can = case c.cmp {
-              Gt -> acc <= c.than
-              Lt -> acc >= c.than
-            }
+  let end = case range.from == range.to {
+    True -> start
+    False -> apply_instruction(ins, range.to)
+  }
 
-            case previous_can, current_can {
-              True, True -> [previous, acc]
-              False, True -> [acc]
-              True, False -> [previous]
-              _, _ -> []
-            }
+  Range(from: start, to: end)
+}
+
+fn is_range_valid(range: Range) {
+  range.from <= range.to
+}
+
+fn restrict_range(range: Range, c: Condition) {
+  let restricted = case c.cmp {
+    Gt -> Range(from: int.max(c.than + 1, range.from), to: range.to)
+    Lt -> Range(from: range.from, to: int.min(c.than - 1, range.to))
+  }
+
+  case is_range_valid(restricted) {
+    True -> Ok(restricted)
+    False -> Error("range cannot survive the condition")
+  }
+}
+
+fn invert_condition(condition: Condition) {
+  case condition.cmp {
+    Gt -> Condition(Lt, condition.than + 1)
+    Lt -> Condition(Gt, condition.than - 1)
+  }
+}
+
+fn sort_ranges(ranges: List(Range)) {
+  ranges
+  |> list.sort(fn(a, b) {
+    case a |> is_range_valid {
+      True -> Nil
+      False -> panic as "this should not be possible sort"
+    }
+    case int.compare(a.from, b.from) {
+      order.Eq -> int.compare(a.to, b.to)
+      o -> o
+    }
+  })
+}
+
+fn merge_ranges(ranges: List(Range)) {
+  case ranges |> sort_ranges {
+    [first, second, ..ranges] -> {
+      case first.to + 1 >= second.from {
+        True -> {
+          let merged = Range(first.from, int.max(first.to, second.to))
+
+          case merged |> is_range_valid {
+            True -> Nil
+            False -> panic as "merged"
           }
+
+          [merged, ..ranges]
+          |> merge_ranges
         }
-      })
-      |> list.unique
-      |> list.sort(int.compare)
+        False -> {
+          [first, ..merge_ranges([second, ..ranges])]
+        }
+      }
+    }
+    rest -> rest
+  }
+}
+
+fn process_range(ins: Instruction, range: Range) {
+  let prerange = unapply_range(ins, range)
+
+  case range |> is_range_valid {
+    True -> Nil
+    False -> panic as "can't process invalid range"
+  }
+
+  let next = case ins.condition {
+    None -> [prerange]
+    Some(condition) -> {
+      let inverted = invert_condition(condition)
+
+      list.new()
+      |> list.prepend(restrict_range(range, inverted))
+      |> list.prepend(restrict_range(prerange, condition))
+      |> list.filter_map(fn(r) { r })
+    }
+  }
+
+  case next {
+    [] -> {
+      echo #(ins, range)
+      []
+    }
+    r -> r
+  }
+}
+
+fn reverse(
+  instructions: List(Instruction),
+  ranges: List(Range),
+) -> List(Range) {
+  use <- bool.guard(ranges |> list.is_empty, ranges)
+
+  case instructions {
+    [] -> ranges
+    [ins, ..rest] -> {
+      ins.i |> echo
+      ranges
       |> echo
+      |> list.flat_map(process_range(ins, _))
+      |> sort_ranges
+      |> merge_ranges
       |> reverse(rest, _)
     }
   }
+}
+
+fn count(ranges: List(Range)) {
+  ranges
+  |> list.fold(0, fn(acc, range) { acc + { range.to - range.from + 1 } })
 }
 
 pub fn main(input: String) -> Result(Nil, String) {
@@ -203,16 +305,30 @@ pub fn main(input: String) -> Result(Nil, String) {
     |> parse_instructions,
   )
 
-  let id = 2026
+  // [Range(415, 415), Range(416, 416)]
+  // |> sort_ranges
+  // |> echo
+  // |> merge_ranges
+  // |> echo
 
-  // execute(instructions, id)
-  // |> int.to_string
-  // |> io.println
-
-  reverse(instructions |> list.reverse, [id])
-  |> list.unique
-  |> list.sort(int.compare)
+  [Range(412, 412), Range(415, 415), Range(416, 416), Range(421, 421)]
+  |> sort_ranges
+  |> merge_ranges
   |> echo
+
+  instructions
+  |> list.reverse
+  |> reverse([Range(2026, 2026)])
+  |> sort_ranges
+  |> merge_ranges
+  |> echo
+  |> count
+  |> echo
+  // |> execute_ranges(instructions, _)
+  // |> list.flatten
+  // |> echo
+  // |> list.length
+  // |> echo
 
   Ok(Nil)
 }

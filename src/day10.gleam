@@ -185,6 +185,7 @@ fn broadcast_robots(
       |> list.zip(distances)
       |> list.map(fn(t) {
         let #(pos, distances) = t
+
         distances
         |> dict.get(pos)
         |> result.unwrap(0)
